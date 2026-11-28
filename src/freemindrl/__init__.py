@@ -7,7 +7,7 @@ from freemindrl.errores import (Desconexion, ErrorDeFreeMind, ErrorDelServidor, 
                                 LlaveInvalida, ModeloNoDisponible, PedidoInvalido)
 from freemindrl.orionone import EVENTOS, Evento, OrionOne, Respuesta
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["OrionOne", "Respuesta", "Evento", "EVENTOS", "ErrorDeFreeMind", "LlaveInvalida", "ModeloNoDisponible",
            "PedidoInvalido", "Desconexion", "ErrorDelServidor", "EventoDesconocido"]

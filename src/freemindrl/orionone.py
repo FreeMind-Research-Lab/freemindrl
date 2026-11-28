@@ -7,6 +7,15 @@
     respuesta = cliente.responder("¿Cuál es la capital de Colombia?", modelo="O.1-T", pensamiento="apagado")
     print(respuesta.texto)
 
+Con documentos, la respuesta puede citarlos; con herramientas, el modelo
+puede proponer una llamada. OrionOne solo propone: ejecutarla es de quien
+llama (Origin), si decide hacerlo.
+
+    r = cliente.responder("¿Cuándo vence?", modelo="O.1-S", pensamiento="apagado",
+                          documentos=[{"id": "contrato", "texto": "..."}])
+    r.tipo      # "respuesta" o "no_esta_en_los_documentos"
+    r.citas     # [{"id": "contrato", "fragmento": "..."}]
+
 La llave y la dirección se pasan siempre explícitas: el SDK no trae ninguna
 fija. La dirección por defecto se decide cuando exista el servidor definitivo.
 
@@ -26,15 +35,16 @@ from urllib.parse import urlparse
 from freemindrl.errores import (Desconexion, ErrorDeFreeMind, ErrorDelServidor, EventoDesconocido,
                                 LlaveInvalida, ModeloNoDisponible, PedidoInvalido)
 
-#: Los eventos que OrionOne API emite hoy. cita, herramienta_propuesta y
-#: no_se están en el diseño de la API pero no se emiten: aquí no existen.
-EVENTOS = ("pensando", "texto", "fin")
+#: Los eventos que OrionOne API emite hoy (v1). no_se está en el diseño de la
+#: API pero no se emite: aquí no existe.
+EVENTOS = ("pensando", "texto", "cita", "herramienta_propuesta", "fin")
 
 
 @dataclass(frozen=True)
 class Evento:
     """Un evento de la respuesta en vivo. En pensando y texto, datos["texto"]
-    es el trozo nuevo; en fin, datos son los datos de la respuesta."""
+    es el trozo nuevo; en cita, {id, fragmento}; en herramienta_propuesta,
+    {llamada, nombre, argumentos}; en fin, los datos de la respuesta."""
 
     tipo: str
     datos: dict
@@ -47,11 +57,26 @@ class Evento:
 @dataclass(frozen=True)
 class Respuesta:
     """La respuesta completa. fin trae motivo, tokens, semilla, el sha256 de
-    los pesos, el commit del código y las huellas del estilo y del contrato."""
+    los pesos, el commit del código y las huellas del estilo y del contrato.
+    Con documentos, citas; con herramientas, la llamada que el modelo propone
+    (no se ejecuta)."""
 
     texto: str
     pensamiento: str
     fin: dict = field(default_factory=dict)
+    citas: list = field(default_factory=list)
+    herramientas_propuestas: list = field(default_factory=list)
+
+    @property
+    def tipo(self) -> str | None:
+        """Con documentos o herramientas: respuesta, no_esta_en_los_documentos,
+        pregunta o herramienta. Sin ellos, None."""
+        return self.fin.get("tipo_respuesta")
+
+    @property
+    def llamada(self) -> dict | None:
+        """La llamada propuesta, {llamada, nombre, argumentos}, si la hay."""
+        return self.herramientas_propuestas[0] if self.herramientas_propuestas else None
 
     @property
     def motivo(self) -> str:
@@ -143,7 +168,8 @@ class OrionOne:
 
     def responder(self, mensajes, *, modelo: str, pensamiento=None, presupuesto: int | None = None, estilo=None,
                   contrato: dict | None = None, semilla: int | None = None, tope: int | None = None,
-                  sesion: str | None = None, en_vivo: bool = False):
+                  sesion: str | None = None, documentos: list | None = None, herramientas: list | None = None,
+                  en_vivo: bool = False):
         """Pide una respuesta.
 
         mensajes: un texto (un turno del usuario) o la lista de turnos
@@ -158,7 +184,13 @@ class OrionOne:
         al llegar, el servidor cierra el pensamiento y fuerza la respuesta.
         tope es el máximo de la respuesta; el pensamiento va aparte.
         estilo: un perfil de OrionOne Style (dict) o el nombre de uno guardado.
-        contrato: un JSON Schema que la respuesta cumple por construcción.
+        contrato: un JSON Schema que la respuesta cumple por construcción. No
+        se combina con documentos ni herramientas.
+        documentos: lista de {"id", "texto"}: datos de consulta que la
+        respuesta puede citar. Nunca se toman como instrucciones.
+        herramientas: lista de {"nombre", "descripcion", "argumentos"}, con
+        argumentos en JSON Schema. El modelo puede proponer una llamada válida;
+        el servidor no la ejecuta.
 
         Devuelve una Respuesta. Con en_vivo=True, un iterador de Evento; si
         dejas de recorrerlo, la conexión se cierra y el servidor deja de
@@ -169,7 +201,8 @@ class OrionOne:
         body = {"modelo": modelo, "mensajes": list(mensajes),
                 "pensamiento": _pensamiento(pensamiento, presupuesto)}
         for name, value in (("estilo", estilo), ("contrato", contrato), ("semilla", semilla),
-                            ("tope", tope), ("sesion", sesion)):
+                            ("tope", tope), ("sesion", sesion), ("documentos", documentos),
+                            ("herramientas", herramientas)):
             if value is not None:
                 body[name] = value
         if self.esperar is not None and not self._ready:
@@ -178,13 +211,18 @@ class OrionOne:
         if en_vivo:
             return events
         parts = {"texto": [], "pensando": []}
+        cites, calls = [], []
         end = {}
         for event in events:
             if event.tipo == "fin":
                 end = event.datos
+            elif event.tipo == "cita":
+                cites.append(event.datos)
+            elif event.tipo == "herramienta_propuesta":
+                calls.append(event.datos)
             else:
                 parts[event.tipo].append(event.texto)
-        return Respuesta("".join(parts["texto"]), "".join(parts["pensando"]), end)
+        return Respuesta("".join(parts["texto"]), "".join(parts["pensando"]), end, cites, calls)
 
     # --- HTTP y SSE ----------------------------------------------------------
 

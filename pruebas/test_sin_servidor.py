@@ -66,5 +66,62 @@ class SinServidor(unittest.TestCase):
                 cliente.responder("Hola", modelo="O.1-T", **kwargs)
 
 
+class ServidorDePrueba(unittest.TestCase):
+    """Un servidor de mentira en 127.0.0.1 que responde eventos fijos: prueba
+    cómo el SDK lee las citas y las llamadas propuestas, sin OrionOne."""
+
+    def _serve(self, events):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        received = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                received.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for kind, data in events:
+                    self.wfile.write(f"event: {kind}\ndata: {json.dumps(data)}\n\n".encode("utf-8"))
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}", received
+
+    def test_citas(self):
+        url, received = self._serve([("texto", {"texto": "Vence en marzo."}),
+                                     ("cita", {"id": "contrato", "fragmento": "vence en marzo"}),
+                                     ("fin", {"motivo": "fin", "tipo_respuesta": "respuesta"})])
+        docs = [{"id": "contrato", "texto": "El contrato vence en marzo."}]
+        r = OrionOne(llave="x", url=url).responder("¿Cuándo vence?", modelo="O.1-S", pensamiento=False,
+                                                   documentos=docs)
+        self.assertEqual(received["documentos"], docs)
+        self.assertNotIn("herramientas", received)
+        self.assertEqual((r.texto, r.tipo, r.citas), ("Vence en marzo.", "respuesta",
+                                                      [{"id": "contrato", "fragmento": "vence en marzo"}]))
+        self.assertIsNone(r.llamada)
+
+    def test_llamada_propuesta(self):
+        call = {"llamada": "llamada-1", "nombre": "calculadora", "argumentos": {"expresion": "2*3"}}
+        url, received = self._serve([("herramienta_propuesta", call),
+                                     ("fin", {"motivo": "fin", "tipo_respuesta": "herramienta"})])
+        tools = [{"nombre": "calculadora", "descripcion": "calcula",
+                  "argumentos": {"type": "object", "additionalProperties": False, "required": ["expresion"],
+                                 "properties": {"expresion": {"type": "string"}}}}]
+        cliente = OrionOne(llave="x", url=url)
+        r = cliente.responder("Calcula 2 por 3", modelo="O.1-S", pensamiento=False, herramientas=tools)
+        self.assertEqual(received["herramientas"], tools)
+        self.assertEqual((r.texto, r.tipo, r.llamada), ("", "herramienta", call))
+        kinds = [e.tipo for e in cliente.responder("x", modelo="O.1-S", pensamiento=False, herramientas=tools,
+                                                    en_vivo=True)]
+        self.assertEqual(kinds, ["herramienta_propuesta", "fin"])
+
+
 if __name__ == "__main__":
     unittest.main()

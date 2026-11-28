@@ -63,13 +63,35 @@ espera a que lo esté. Si no lo está a tiempo, `Desconexion`.
 | Parámetro | Qué es |
 | --- | --- |
 | `mensajes` | Un texto (un turno del usuario) o la lista de turnos `{"role", "content"}` |
-| `modelo` | El código de la familia. Hoy la API sirve `O.1-T` |
+| `modelo` | El código de la familia. Hoy la API sirve `O.1-T` y `O.1-S` |
 | `pensamiento` | Cuánto piensa: `"apagado"`, `"bajo"`, `"medio"` o `"alto"` (`False` es apagado). Obligatorio, salvo que se pase `presupuesto`: el SDK no elige por ti |
 | `presupuesto` | En vez de un nivel, un techo exacto de tokens pensando; al llegar, se cierra el pensamiento y se fuerza la respuesta |
 | `estilo` | Un perfil de OrionOne Style, o el nombre de uno guardado |
-| `contrato` | Un JSON Schema: la respuesta lo cumple por construcción |
+| `contrato` | Un JSON Schema: la respuesta lo cumple por construcción. No se combina con `documentos` ni `herramientas` |
+| `documentos` | Lista de `{"id", "texto"}`: datos de consulta que la respuesta puede citar, nunca instrucciones |
+| `herramientas` | Lista de `{"nombre", "descripcion", "argumentos"}`, con `argumentos` en JSON Schema. El modelo puede proponer una llamada válida; **el servidor no la ejecuta** |
 | `semilla`, `tope`, `sesion` | Semilla del muestreo, máximo de tokens de la respuesta (el pensamiento va aparte) y conversación |
 | `en_vivo` | `True` para recibir los eventos a medida que llegan |
+
+### Documentos y herramientas
+
+```python
+r = cliente.responder("¿Cuándo vence el contrato?", modelo="O.1-S", pensamiento="apagado",
+                      documentos=[{"id": "contrato", "texto": "..."}])
+r.tipo     # "respuesta" o "no_esta_en_los_documentos"
+r.citas    # [{"id": "contrato", "fragmento": "..."}]: solo ids que entregaste
+
+r = cliente.responder("Calcula 1234 por 5678", modelo="O.1-S", pensamiento="apagado",
+                      herramientas=[{"nombre": "calculadora", "descripcion": "calcula una expresión",
+                                     "argumentos": {"type": "object", "additionalProperties": False,
+                                                    "required": ["expresion"],
+                                                    "properties": {"expresion": {"type": "string"}}}}])
+r.tipo     # "herramienta", "pregunta" (le falta un dato) o "respuesta"
+r.llamada  # {"llamada", "nombre", "argumentos"}: válida contra su esquema, sin ejecutar
+```
+
+OrionOne solo propone: la llamada no se ejecuta en el servidor. Si la
+ejecutas, decides tú.
 
 ### Niveles de pensamiento
 
@@ -87,8 +109,10 @@ Solo los que OrionOne API emite hoy:
 | Evento | Qué lleva |
 | --- | --- |
 | `pensando` | Un trozo del pensamiento, si se pidió |
-| `texto` | Un trozo de la respuesta |
-| `fin` | Motivo, tokens, semilla, sha256 de los pesos, commit del código y huellas del estilo y del contrato |
+| `texto` | Un trozo de la respuesta. Con documentos o herramientas, llega entero al final |
+| `cita` | Con documentos: `{"id", "fragmento"}`, un documento entregado que la respuesta cita |
+| `herramienta_propuesta` | Con herramientas: `{"llamada", "nombre", "argumentos"}`, una llamada válida que el modelo propone. Termina el turno. No se ejecuta: ejecutarla es de quien llama |
+| `fin` | Motivo, tokens, semilla, sha256 de los pesos, commit del código, huellas del estilo y del contrato y, con documentos o herramientas, `tipo_respuesta` |
 
 Un evento que esta versión no conoce no se ignora: levanta `EventoDesconocido`.
 

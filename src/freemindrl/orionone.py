@@ -117,6 +117,23 @@ def _error(status: int, body: bytes) -> ErrorDeFreeMind:
     return PedidoInvalido(message, code, status)
 
 
+#: Espera entre reintentos ante un 503: 1 s, 2 s, 4 s... hasta este techo.
+PAUSA_MAXIMA_503 = 15.0
+
+
+def _pausa(intento: int, retry_after: str | None) -> float:
+    """Cuánto esperar antes del intento siguiente. Si el servidor dice
+    Retry-After en segundos, eso; si no, el doble cada vez. Nunca más que el techo."""
+    if retry_after is not None:
+        try:
+            seconds = float(retry_after)
+        except ValueError:
+            seconds = None
+        if seconds is not None and seconds >= 0:
+            return min(seconds, PAUSA_MAXIMA_503)
+    return min(2.0 ** (intento - 1), PAUSA_MAXIMA_503)
+
+
 class OrionOne:
     """Cliente de OrionOne API.
 
@@ -126,9 +143,14 @@ class OrionOne:
     esperar: si se da, segundos que el primer pedido espera a que el
     servidor esté listo (GET /salud en 200). Sirve con un servidor que se
     apaga sin uso y arranca con el primer pedido.
+    espera_503: tope, en segundos, de la espera total cuando el servidor
+    responde 503 (está arrancando y cargando el modelo). Se reintenta con
+    esperas de 1 s, 2 s, 4 s... hasta 15 s, o lo que diga Retry-After. Solo
+    ante 503: un 401 u otro error nunca se reintenta. 0 lo apaga.
     """
 
-    def __init__(self, llave: str, url: str, tiempo_maximo: float = 600, esperar: float | None = None):
+    def __init__(self, llave: str, url: str, tiempo_maximo: float = 600, esperar: float | None = None,
+                 espera_503: float = 120):
         if not llave or not isinstance(llave, str):
             raise ValueError("falta la llave: pásala desde una variable de entorno, nunca escrita en el código")
         parts = urlparse(url or "")
@@ -140,7 +162,11 @@ class OrionOne:
         self.url = url
         self.tiempo_maximo = tiempo_maximo
         self.esperar = esperar
+        if espera_503 is None or espera_503 < 0:
+            raise ValueError("espera_503 son segundos, 0 o más (0 apaga el reintento)")
+        self.espera_503 = espera_503
         self._ready = False
+        self._dormir = time.sleep               # las pruebas lo reemplazan para no dormir
 
     def __repr__(self) -> str:
         return f"OrionOne(url={self.url!r})"      # sin la llave
@@ -231,20 +257,36 @@ class OrionOne:
         return kind(self._parts.hostname, self._parts.port, timeout=timeout)
 
     def _eventos(self, body: dict) -> Iterator[Evento]:
-        conn = self._connection(self.tiempo_maximo)
+        payload = json.dumps(body).encode("utf-8")
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._llave}",
                    "Accept": "text/event-stream"}
-        try:
-            conn.request("POST", f"{self._base}/v1/responder", body=json.dumps(body).encode("utf-8"), headers=headers)
-            response = conn.getresponse()
-        except (OSError, http.client.HTTPException) as error:
-            conn.close()
-            raise Desconexion(f"no se pudo conectar con {self.url}: {error}") from error
-        if response.status != 200:
+        attempts, waited = 0, 0.0
+        while True:
+            attempts += 1
+            conn = self._connection(self.tiempo_maximo)
+            try:
+                conn.request("POST", f"{self._base}/v1/responder", body=payload, headers=headers)
+                response = conn.getresponse()
+            except (OSError, http.client.HTTPException) as error:
+                conn.close()
+                raise Desconexion(f"no se pudo conectar con {self.url}: {error}") from error
+            if response.status == 200:
+                return self._leer(conn, response)
             data = response.read()
+            retry_after = response.getheader("Retry-After")
             conn.close()
-            raise _error(response.status, data)
-        return self._leer(conn, response)
+            error = _error(response.status, data)
+            # Solo un 503 se reintenta: llega antes de generar nada, y la API
+            # revisa la llave antes, así que una llave mala da 401 y no entra aquí.
+            if response.status != 503:
+                raise error
+            pause = min(_pausa(attempts, retry_after), self.espera_503 - waited)
+            if pause <= 0:
+                raise ErrorDelServidor(f"{error.mensaje} (503 tras {attempts} intento{'s' if attempts > 1 else ''} "
+                                       f"en {waited:g} s de espera; tope espera_503={self.espera_503:g} s)",
+                                       error.codigo, 503)
+            self._dormir(pause)
+            waited += pause
 
     def _leer(self, conn, response) -> Iterator[Evento]:
         finished = False

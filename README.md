@@ -47,7 +47,22 @@ generar.
 ### Servidores que se apagan sin uso
 
 Un servidor que se apaga cuando nadie lo usa arranca con el primer pedido, y
-mientras carga el modelo responde 503. Con `esperar`, el primer pedido
+mientras carga el modelo responde 503.
+
+**El SDK reintenta solo ante un 503:**
+- **Cómo espera:** 1 s, 2 s, 4 s... hasta 15 s entre intentos, o lo que diga
+  `Retry-After`.
+- **El tope:** `espera_503`, la suma de las esperas, con 120 s por defecto (el arranque en frío medido dura de 35 a 50 s).
+  Al llegar al tope lanza `ErrorDelServidor`, con `estado` 503.
+- **Lo que nunca reintenta:** un 401 (`LlaveInvalida`), otro error ni una
+  respuesta que ya empezó.
+- **Para apagarlo:** `espera_503=0`.
+
+```python
+cliente = OrionOne(llave=os.environ["ORIONONE_LLAVE"], url=os.environ["ORIONONE_URL"], espera_503=120)
+```
+
+Además, con `esperar`, el primer pedido
 consulta `GET /salud` hasta que el servidor está listo, durante a lo sumo esos
 segundos:
 

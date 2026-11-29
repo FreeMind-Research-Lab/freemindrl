@@ -150,7 +150,7 @@ class OrionOne:
     """
 
     def __init__(self, llave: str, url: str, tiempo_maximo: float = 600, esperar: float | None = None,
-                 espera_503: float = 300):
+                 espera_503: float = 120):
         if not llave or not isinstance(llave, str):
             raise ValueError("falta la llave: pásala desde una variable de entorno, nunca escrita en el código")
         parts = urlparse(url or "")

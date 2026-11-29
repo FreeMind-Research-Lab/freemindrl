@@ -224,6 +224,18 @@ class ReintentoAnte503(unittest.TestCase):
         self.assertEqual(len(bodies), 5)
         self.assertIn("5 intentos", str(caught.exception))
 
+    def test_r3_tope_por_defecto_120(self):
+        from freemindrl import ErrorDelServidor
+
+        url, bodies = self._serve([self.CARGANDO])
+        cliente, pauses = self._client(url)
+        self.assertEqual(cliente.espera_503, 120)
+        with self.assertRaises(ErrorDelServidor) as caught:
+            cliente.responder("x", modelo="O.1-S", pensamiento=False)
+        self.assertEqual(sum(pauses), 120, "por defecto, la espera total es exactamente 120 s")
+        self.assertTrue(all(p <= 15 for p in pauses))
+        self.assertEqual((caught.exception.estado, len(bodies)), (503, len(pauses) + 1))
+
     def test_r3_cero_apaga(self):
         from freemindrl import ErrorDelServidor
 
